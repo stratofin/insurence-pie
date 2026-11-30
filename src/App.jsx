@@ -4,6 +4,7 @@ const COVERAGE_STORAGE_KEY = "insuranceCoverageValues";
 const CHART_SETTINGS_STORAGE_KEY = "insuranceChartSettings";
 const COMPANY_STORAGE_KEY = "insuranceCompanyValues";
 const CUSTOM_TYPES_STORAGE_KEY = "insuranceCustomTypes";
+const COVERAGE_DRAFT_STORAGE_KEY = "insuranceCoverageDraft"; // 保障數值輸入到一半的暫存
 
 const centerItem = {
   id: "center",
@@ -587,7 +588,48 @@ export default function InsuranceApp() {
     applyHistorySnapshot(historyStackRef.current[newIndex]);
   };
 
+  // ---------- 暫存：輸入中的內容自動存在瀏覽器裡，視窗意外關閉或重新整理網頁都不會遺失 ----------
+  const [draftRestored, setDraftRestored] = useState(false);
+  const readSavedDraft = () => {
+    try {
+      const raw = localStorage.getItem(COVERAGE_DRAFT_STORAGE_KEY);
+      if (!raw) return null;
+      const d = JSON.parse(raw);
+      if (!d || typeof d.coverageDraft !== "object" || !Array.isArray(d.customTypesDraft)) return null;
+      return d;
+    } catch (e) { return null; }
+  };
+  const clearSavedDraft = () => { try { localStorage.removeItem(COVERAGE_DRAFT_STORAGE_KEY); } catch (e) { /* ignore */ } };
+  // 每次輸入都立刻存一份（資料量很小，不影響速度），確保任何時候跳掉都來得及保存
+  useEffect(() => {
+    if (!showCoverageModal) return;
+    try {
+      localStorage.setItem(COVERAGE_DRAFT_STORAGE_KEY, JSON.stringify({ coverageDraft, customTypesDraft, savedAt: Date.now() }));
+    } catch (e) { /* ignore */ }
+  }, [coverageDraft, customTypesDraft, showCoverageModal]);
+
   const openCoverageModal = () => {
+    // 有尚未按「完成」的暫存 → 直接還原，接著繼續填
+    const saved = readSavedDraft();
+    if (saved) {
+      setCoverageDraft(saved.coverageDraft);
+      setCustomTypesDraft(saved.customTypesDraft);
+      setDraftRestored(true);
+      setCollapsedItems({});
+      setShowCoverageModal(true);
+      return;
+    }
+    setDraftRestored(false);
+    buildDraftFromSaved();
+    setShowCoverageModal(true);
+  };
+  // 捨棄暫存，改回上次按「完成」時的資料
+  const discardDraft = () => {
+    clearSavedDraft();
+    setDraftRestored(false);
+    buildDraftFromSaved();
+  };
+  const buildDraftFromSaved = () => {
     const draft = {};
     insuranceData.forEach((item) => {
       const existing = coverageValues[item.id];
@@ -606,9 +648,12 @@ export default function InsuranceApp() {
     setCustomTypesDraft(cTypes);
     setCoverageDraft(draft);
     setCollapsedItems({});
-    setShowCoverageModal(true);
   };
+  // 關閉視窗不會丟掉輸入內容：草稿保留在暫存，下次打開會自動還原
   const closeCoverageModal = () => setShowCoverageModal(false);
+  // 背景點擊關閉：只有「按下」和「放開」都在背景上才算，
+  // 避免在輸入框裡選字、拉大輸入框或拖曳排序時，滑鼠移出視窗外放開就把視窗關掉
+  const backdropPressRef = useRef(false);
 
   // 草稿操作的共用 helper：修改某個類型的群組陣列
   const updateDraftGroups = (id, fn) => {
@@ -782,6 +827,8 @@ export default function InsuranceApp() {
     setCustomTypes(keptCustom);
     setCoverageValues(cleaned);
     setCompanyValues({});
+    clearSavedDraft();
+    setDraftRestored(false);
     setShowCoverageModal(false);
   };
   const handleCoverageClear = () => {
@@ -1950,7 +1997,14 @@ export default function InsuranceApp() {
       {/* ── 保障數值設定 Modal ── */}
       {showCoverageModal && (
         <div
-          onClick={closeCoverageModal}
+          onMouseDown={(e) => { backdropPressRef.current = e.target === e.currentTarget; }}
+          onTouchStart={(e) => { backdropPressRef.current = e.target === e.currentTarget; }}
+          onClick={(e) => {
+            if (backdropPressRef.current && e.target === e.currentTarget && !rowDragRef.current && !groupDragRef.current) {
+              closeCoverageModal();
+            }
+            backdropPressRef.current = false;
+          }}
           style={{
             position: "fixed", inset: 0, zIndex: 200,
             background: "rgba(40,32,26,0.55)",
@@ -1994,7 +2048,28 @@ export default function InsuranceApp() {
 
             {/* Modal body — scrollable list */}
             <div style={{ padding: "16px 22px", overflowY: "auto", flex: 1 }}>
+              {draftRestored && (
+                <div style={{
+                  display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap",
+                  margin: "0 0 12px", padding: "9px 12px", borderRadius: "10px",
+                  background: "#eef4ea", border: "1px solid #c8dcc0",
+                  fontSize: "0.78rem", color: "#3a5634", fontWeight: 600,
+                }}>
+                  <span style={{ flex: 1, minWidth: "160px" }}>💾 已還原上次尚未按「完成」的輸入內容</span>
+                  <button
+                    onClick={discardDraft}
+                    style={{
+                      padding: "4px 10px", borderRadius: "8px", border: "1px solid #c8b8a8",
+                      background: "white", color: "#8a5a40", fontSize: "0.72rem", fontWeight: 600,
+                      cursor: "pointer", fontFamily: "inherit",
+                    }}
+                  >
+                    捨棄暫存
+                  </button>
+                </div>
+              )}
               <p style={{ margin: "0 0 12px", fontSize: "0.78rem", color: "#9a8a80" }}>
+                輸入內容會自動暫存，視窗不小心關掉或重新整理網頁都不會遺失，按「完成」才會套用到圖表。
                 每個類型可依保險公司分組，各自新增多列數值（例如「300萬」或「日額2,000」）。按住每列左邊的 ⋮⋮ 把手可上下拖曳調整順序，也能拖到同類型的其他保險公司。已分好行的文字可直接貼上再按「一鍵分行」。
               </p>
 
