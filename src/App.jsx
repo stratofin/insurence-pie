@@ -16,7 +16,7 @@ const centerItem = {
 };
 
 const insuranceData = [
-  { id: 1, name: "壽險",         color: "#C9A9A4", icon: "🏠", subtitle: "一般身故・家庭責任",             description: "任何原因而死亡。\n重要性：喪葬費、家庭責任、債務。" },
+  { id: 1, name: "壽險",         color: "#C9A9A4", icon: "🏠", subtitle: "一般身故・家庭責任",             description: "啟動條件：壽命已盡，包含意外以及疾病風險。\n補強的風險：房貸、信貸、扶養費等風險。\n建議保障：年薪 × 10 年，可視需要調整。" },
   { id: 2, name: "意外失能",     color: "#A4B5C9", icon: "⚡", subtitle: "一次性給付・11歲至80歲",          description: "好不了又死不了。\n重要性：失去工作、中斷收入（殘廢生活扶助金）、生活重新適應、單身找對象不容易。" },
   { id: 3, name: "意外日額",     color: "#C9B9A4", icon: "🏥", subtitle: "少額・保額×住院日數",             description: "外力突發／非疾病。\n重要性：請假扣薪、醫藥費損失、驚魂未定。" },
   { id: 11, name: "意外骨折",   label: "骨折",     color: "#D4A4A4", icon: "🦴", subtitle: "依骨折表・部位倍數給付",          description: "依骨折部位與嚴重程度，依骨折表倍數給付。\n重要性：骨科手術耗材自費、復健療程、行動不便造成的照護與收入損失。" },
@@ -216,6 +216,8 @@ export default function InsuranceApp() {
   const lockDesktopButton = isMobileUA && windowWidth < FOLDABLE_UNFOLD_WIDTH;
 
   const [chartScale, setChartScale] = useState(1.0);
+  // 頁面切換："type" 類型說明（圓餅圖在左、說明在右）／"coverage" 保障說明（圓餅圖＋保障數值文字框）
+  const [pageMode, setPageMode] = useState("coverage");
   const scaleUp   = () => setChartScale(s => Math.min(1.5, +(s + 0.1).toFixed(1)));
   const scaleDown = () => setChartScale(s => Math.max(0.7, +(s - 0.1).toFixed(1)));
 
@@ -230,7 +232,7 @@ export default function InsuranceApp() {
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [pageMode, viewMode, windowWidth < 900]); // 說明欄會隨頁面切換／排列方式改變重新出現，需重新量尺寸
 
   // 量測說明區塊「原始未縮放高度」— 讓外層容器保留正確版面空間
   const detailContentRef = useRef(null);
@@ -243,13 +245,30 @@ export default function InsuranceApp() {
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [pageMode, viewMode, windowWidth < 900]); // 說明欄會隨頁面切換／排列方式改變重新出現，需重新量尺寸
 
   // ---------- 保障數值標籤：可手動拖拉調整長寬、可拖曳移動位置 ----------
   const BADGE_DRAGBAR_H = 16; // 頂部拖曳把手列高度
   const BADGE_DEFAULT = { w: 120, h: 50 };
   const [badgeSizes, setBadgeSizes] = useState({}); // { [itemId]: { w, h } }
-  const getBadgeSize = (id) => badgeSizes[id] || BADGE_DEFAULT;
+  // 還沒手動調整過大小的文字框：依內容長度估算預設寬高，避免文字被切掉
+  const estimateBadgeSize = (id) => {
+    try {
+      const lines = getDisplayLines(id);
+      if (!lines || lines.length === 0) return BADGE_DEFAULT;
+      const isCustom = String(id).startsWith("custom_");
+      const all = isCustom ? ["📝 " + (customTypes.find((c) => c.id === id)?.name || ""), ...lines] : lines;
+      const longest = Math.max(...all.map((l) => l.length));
+      const w = Math.min(Math.max(Math.round(longest * 10.8 + 20), 120), 260);
+      const charsPerLine = Math.max(1, Math.floor((w - 16) / 10.8));
+      const rows = all.reduce((n, l) => n + Math.max(1, Math.ceil(l.length / charsPerLine)), 0);
+      const h = Math.min(Math.max(rows * 14 + 12 + BADGE_DRAGBAR_H, BADGE_DEFAULT.h), 616);
+      return { w, h };
+    } catch (e) {
+      return BADGE_DEFAULT;
+    }
+  };
+  const getBadgeSize = (id) => badgeSizes[id] || estimateBadgeSize(id);
   const getBadgeSizeRef = useRef(getBadgeSize);
   getBadgeSizeRef.current = getBadgeSize;
   const badgeRefs = useRef({});
@@ -327,6 +346,43 @@ export default function InsuranceApp() {
     return { x: cx + ux * hi, y: cy + uy * hi };
   };
   const badgeBaseAnchorsRef = useRef({}); // 畫面上每個文字框的預設錨點（render 時記錄）
+  // 右下角把手調整文字框大小：左上角固定不動，往右下拉變大
+  const BADGE_MIN_W = 56, BADGE_MAX_W = 480, BADGE_MIN_H = 34, BADGE_MAX_H = 616;
+  const handleBadgeResizeStart = (id) => (evt) => {
+    evt.preventDefault();
+    evt.stopPropagation();
+    const startPt = svgPointFromEvent(evt);
+    const startSize = getBadgeSize(id);
+    const startOffset = badgeOffsets[id] || { dx: 0, dy: 0 };
+    dragStateRef.current = { id, resizing: true };
+    const onMove = (moveEvt) => {
+      if (!dragStateRef.current) return;
+      if (moveEvt.cancelable) moveEvt.preventDefault();
+      const pt = svgPointFromEvent(moveEvt);
+      let w = startSize.w + (pt.x - startPt.x);
+      let h = startSize.h + (pt.y - startPt.y);
+      if (!isFinite(w) || !isFinite(h)) return;
+      w = Math.round(Math.min(Math.max(w, BADGE_MIN_W), BADGE_MAX_W));
+      h = Math.round(Math.min(Math.max(h, BADGE_MIN_H), BADGE_MAX_H));
+      const dw = w - startSize.w, dh = h - startSize.h;
+      setBadgeSizes((prev) => ({ ...prev, [id]: { w, h } }));
+      setBadgeOffsets((prev) => ({ ...prev, [id]: { dx: startOffset.dx + dw / 2, dy: startOffset.dy + dh / 2 } }));
+    };
+    const onUp = () => {
+      dragStateRef.current = null;
+      setBadgeOffsets((prev) => ({ ...prev })); // 放開後觸發一次重新檢查，碰到灰色圓圈會自動推開
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("touchmove", onMove);
+      window.removeEventListener("touchend", onUp);
+      window.removeEventListener("touchcancel", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    window.addEventListener("touchmove", onMove, { passive: false });
+    window.addEventListener("touchend", onUp);
+    window.addEventListener("touchcancel", onUp);
+  };
   const handleBadgeDragStart = (id, baseAnchor) => (evt) => {
     evt.preventDefault();
     evt.stopPropagation();
@@ -353,11 +409,13 @@ export default function InsuranceApp() {
       window.removeEventListener("mouseup", onUp);
       window.removeEventListener("touchmove", onMove);
       window.removeEventListener("touchend", onUp);
+      window.removeEventListener("touchcancel", onUp);
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
     window.addEventListener("touchmove", onMove, { passive: false });
     window.addEventListener("touchend", onUp);
+    window.addEventListener("touchcancel", onUp);
   };
   // 文字框被拉大（右下角調整長寬）或剛出現在預設位置時，若碰到外圍灰色圓圈，自動往外推開
   useEffect(() => {
@@ -658,6 +716,50 @@ export default function InsuranceApp() {
     window.addEventListener("touchcancel", onUp);
   };
 
+  // ---------- 按住保險公司標題左側把手，上下拖曳調整「保險公司」的順序 ----------
+  const [groupDrag, setGroupDrag] = useState(null); // { itemId, gi }
+  const groupDragRef = useRef(null);
+  const handleGroupDragStart = (itemId, gi) => (evt) => {
+    evt.preventDefault();
+    evt.stopPropagation();
+    groupDragRef.current = { itemId, gi };
+    setGroupDrag({ itemId, gi });
+    const onMove = (moveEvt) => {
+      const cur = groupDragRef.current;
+      if (!cur) return;
+      if (moveEvt.cancelable) moveEvt.preventDefault();
+      const src = moveEvt.touches && moveEvt.touches.length ? moveEvt.touches[0] : moveEvt;
+      const el = document.elementFromPoint(src.clientX, src.clientY);
+      const gEl = el && el.closest ? el.closest("[data-cov-group]") : null;
+      if (!gEl || gEl.dataset.item !== String(cur.itemId)) return;
+      const tGi = Number(gEl.dataset.gi);
+      if (tGi === cur.gi) return;
+      updateDraftGroups(cur.itemId, (groups) => {
+        if (!groups[cur.gi] || !groups[tGi]) return groups;
+        const [moved] = groups.splice(cur.gi, 1);
+        groups.splice(tGi, 0, moved);
+        return groups;
+      });
+      const next = { itemId: cur.itemId, gi: tGi };
+      groupDragRef.current = next;
+      setGroupDrag(next);
+    };
+    const onUp = () => {
+      groupDragRef.current = null;
+      setGroupDrag(null);
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("touchmove", onMove);
+      window.removeEventListener("touchend", onUp);
+      window.removeEventListener("touchcancel", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    window.addEventListener("touchmove", onMove, { passive: false });
+    window.addEventListener("touchend", onUp);
+    window.addEventListener("touchcancel", onUp);
+  };
+
   const handleCoverageDone = () => {
     const cleaned = {};
     Object.keys(coverageDraft).forEach((id) => {
@@ -851,7 +953,6 @@ export default function InsuranceApp() {
           <div
             xmlns="http://www.w3.org/1999/xhtml"
             style={{
-              position: "relative",
               width: `${size.w}px`, height: `${size.h}px`,
               minWidth: "56px",
               boxSizing: "border-box",
@@ -875,12 +976,11 @@ export default function InsuranceApp() {
                 }}
               >
                 {[0, 1, 2, 3].map((k) => (
-                  <span key={k} style={{ width: "3px", height: "3px", borderRadius: "50%", background: color, opacity: 0.85 }} />
+                  <span key={k} style={{ display: "block", width: "3px", height: "3px", borderRadius: "50%", background: color }} />
                 ))}
               </div>
             )}
             <div
-              ref={!isPrintVer ? getBadgeRefCallback(id) : undefined}
               style={{
                 flexShrink: 0, flexGrow: 0,
                 width: "100%",
@@ -888,9 +988,7 @@ export default function InsuranceApp() {
                 minWidth: "56px", minHeight: "18px",
                 maxWidth: "480px", maxHeight: "600px",
                 boxSizing: "border-box", padding: "5px 8px",
-                resize: isPrintVer ? "none" : "both",
-                overflow: isPrintVer ? "visible" : "auto",
-                cursor: isPrintVer ? "default" : "nwse-resize",
+                overflow: isPrintVer ? "visible" : "hidden",
                 fontSize: "10.5px", fontWeight: 700, color: "#4a3020",
                 fontFamily: "'Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif",
                 lineHeight: "14px", textAlign: "left",
@@ -907,6 +1005,22 @@ export default function InsuranceApp() {
             </div>
           </div>
         </foreignObject>
+        {/* 右下角調整大小把手 — 用 SVG 畫，Safari／iPhone／iPad 也能用（CSS resize 在觸控裝置無效） */}
+        {!isPrintVer && (() => {
+          const bx = anchorPos.x + size.w / 2, by = anchorPos.y + size.h / 2;
+          return (
+            <g
+              onMouseDown={handleBadgeResizeStart(id)}
+              onTouchStart={handleBadgeResizeStart(id)}
+              style={{ cursor: "nwse-resize", touchAction: "none" }}
+            >
+              <title>拖拉調整文字框大小</title>
+              <rect x={bx - 16} y={by - 16} width={16} height={16} fill="transparent" />
+              <path d={`M ${bx - 11} ${by - 3} L ${bx - 3} ${by - 11} M ${bx - 7} ${by - 3} L ${bx - 3} ${by - 7}`}
+                stroke={color} strokeWidth="1.4" strokeLinecap="round" fill="none" />
+            </g>
+          );
+        })()}
       </g>
     );
   };
@@ -948,7 +1062,7 @@ export default function InsuranceApp() {
   const renderChart = (idSuffix = "", forcedWidthPx = null) => (
     <svg
       ref={idSuffix === "" ? svgRef : undefined}
-      viewBox={idSuffix === "-print" ? getPrintViewBox() : "-100 -100 600 600"}
+      viewBox={idSuffix === "-print" ? getPrintViewBox() : (pageMode === "type" ? "12 12 376 376" : "-100 -100 600 600")}
       className={idSuffix === "-print" ? "print-chart" : undefined}
       style={{
         // 手機版寬度公式：viewBox 加大後，圓餅圖本身只佔 SVG 畫布約 58%，
@@ -958,6 +1072,11 @@ export default function InsuranceApp() {
           ? "100%"
           : forcedWidthPx
           ? `${forcedWidthPx}px`
+          : pageMode === "type"
+          // 類型說明頁：不顯示文字框，viewBox 只框住圓餅圖，寬度改小、與右側說明並排
+          ? (isMobile
+              ? `min(${Math.round(86 * chartScale)}vw, ${Math.round(360 * chartScale)}px)`
+              : `${Math.round(420 * chartScale)}px`)
           : (isMobile
               ? `min(${Math.round(138 * chartScale)}vw, ${Math.round(570 * chartScale)}px)`
               : `${Math.round(780 * chartScale)}px`),
@@ -1073,7 +1192,7 @@ export default function InsuranceApp() {
             </text>
 
             {/* 保障數值標籤 — 牽引線連回所屬區塊；左上角可拖曳移動位置，右下角可拖拉調整長寬 */}
-            {getDisplayLines(item.id).length > 0 && renderCoverageBadge({
+            {(idSuffix !== "" || pageMode === "coverage") && getDisplayLines(item.id).length > 0 && renderCoverageBadge({
               id: item.id,
               idSuffix,
               color: segColor,
@@ -1134,6 +1253,7 @@ export default function InsuranceApp() {
 
       {/* 自訂保障類型的文字框 — 和其他類型一樣可拖曳移動、調整大小（沒有對應的圓餅圖區塊，所以不畫牽引線） */}
       {(() => {
+        if (idSuffix === "" && pageMode !== "coverage") return null;
         const shown = customTypes.filter((c) => getDisplayLines(c.id).length > 0);
         return shown.map((c, k) => renderCoverageBadge({
           id: c.id,
@@ -1663,6 +1783,40 @@ export default function InsuranceApp() {
     </div>
   );
 
+  // ---------- 頁面切換按鈕（標題下方，左右各一） ----------
+  // 視窗寬度不夠放「圓餅圖＋說明欄」左右並排時（約 900px 以下），改為上下排列
+  const typeStacked = isMobile || windowWidth < Math.round(900 * chartScale);
+  const pageTabs = (
+    <div style={{ display: "flex", justifyContent: "center", gap: "10px" }}>
+      {[
+        { key: "type", label: "類型說明", icon: "📖" },
+        { key: "coverage", label: "保障說明", icon: "🛡️" },
+      ].map((t) => {
+        const active = pageMode === t.key;
+        return (
+          <button
+            key={t.key}
+            onClick={() => setPageMode(t.key)}
+            style={{
+              display: "flex", alignItems: "center", gap: "6px",
+              padding: isMobile ? "7px 16px" : "8px 22px",
+              borderRadius: "22px",
+              border: active ? "2px solid #4a3f38" : "2px solid #d8cfc6",
+              background: active ? "#4a3f38" : "rgba(255,255,255,0.85)",
+              color: active ? "white" : "#5a4a40",
+              fontSize: isMobile ? "0.82rem" : "0.88rem", fontWeight: 700,
+              cursor: "pointer", fontFamily: "inherit",
+              boxShadow: active ? "0 3px 10px rgba(74,63,56,0.25)" : "none",
+              transition: "all 0.18s",
+            }}
+          >
+            <span>{t.icon}</span>{t.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+
   // ---------- Render ----------
   return (
     <div style={{
@@ -1742,7 +1896,9 @@ export default function InsuranceApp() {
             </h1>
             {rightButtonGroup}
           </div>
-        ) : (
+        ) : null}
+        {isMobile && pageTabs}
+        {isMobile ? null : (
           <>
             {/* 標題獨立一行放最上面，避免被下方按鈕群組擠壓重疊 */}
             <div style={{ textAlign: "center" }}>
@@ -1750,6 +1906,7 @@ export default function InsuranceApp() {
                 保險類型總覽
               </h1>
               <p style={{ margin: "3px 0 0", fontSize: "0.82rem", color: "#8a7a72" }}>點擊各區塊查看說明</p>
+              <div style={{ marginTop: "10px" }}>{pageTabs}</div>
             </div>
 
             {/* 按鈕群組：標題下方一列，左右分靠 */}
@@ -1763,17 +1920,32 @@ export default function InsuranceApp() {
 
       {/* Main content — 圖表在上、說明在下，電腦版與手機版排版一致，
           讓保障數值文字框可以在圖表左右自由擺放，不會被說明區擋住 ── */}
-      <div style={{
-        display: "flex", flexDirection: "column", alignItems: "center",
-        gap: isMobile ? "24px" : `${Math.round(32 * chartScale)}px`,
-        padding: isMobile ? "28px 16px" : `36px ${Math.round(28 * chartScale)}px`,
-        width: "100%",
-        maxWidth: isMobile ? `${Math.round(600 * chartScale)}px` : `${Math.round(920 * chartScale)}px`,
-        boxSizing: "border-box", margin: "0 auto",
-      }}>
-        {chart}
-        {detailPanel}
-      </div>
+      {pageMode === "type" ? (
+        // 類型說明頁：圓餅圖在左、說明欄在右（手機版或視窗太窄時，改成上下排列，避免說明欄被擠成一條）
+        <div style={{
+          display: "flex", flexDirection: typeStacked ? "column" : "row",
+          alignItems: typeStacked ? "center" : "flex-start",
+          gap: isMobile ? "24px" : `${Math.round(32 * chartScale)}px`,
+          padding: isMobile ? "24px 16px" : `36px ${Math.round(28 * chartScale)}px`,
+          width: "100%",
+          maxWidth: isMobile ? `${Math.round(600 * chartScale)}px` : `${Math.round(1180 * chartScale)}px`,
+          boxSizing: "border-box", margin: "0 auto",
+        }}>
+          <div style={{ flexShrink: 0, position: typeStacked ? "static" : "sticky", top: "16px" }}>{chart}</div>
+          <div style={{ flex: typeStacked ? "none" : 1, minWidth: 0, width: typeStacked ? "100%" : "auto" }}>{detailPanel}</div>
+        </div>
+      ) : (
+        // 保障說明頁：圓餅圖＋保障數值文字框，下方不放說明欄，空間留給文字框
+        <div style={{
+          display: "flex", flexDirection: "column", alignItems: "center",
+          padding: isMobile ? "28px 16px" : `36px ${Math.round(28 * chartScale)}px`,
+          width: "100%",
+          maxWidth: isMobile ? `${Math.round(600 * chartScale)}px` : `${Math.round(920 * chartScale)}px`,
+          boxSizing: "border-box", margin: "0 auto",
+        }}>
+          {chart}
+        </div>
+      )}
 
       {/* ── 保障數值設定 Modal ── */}
       {showCoverageModal && (
@@ -1915,13 +2087,44 @@ export default function InsuranceApp() {
                     {/* 保險公司群組 — hidden when collapsed */}
                     {!isCollapsed && (
                       <div style={{ padding: "10px 12px", display: "flex", flexDirection: "column", gap: "10px" }}>
-                        {groups.map((group, gi) => (
-                          <div key={group.id} style={{
-                            border: `1px dashed ${modalColor}`, borderRadius: "10px", padding: "8px",
-                            display: "flex", flexDirection: "column", gap: "6px", background: "#fffdfb",
-                          }}>
-                            {/* 保險公司名稱 */}
+                        {groups.map((group, gi) => {
+                          const isGroupDragging = groupDrag && groupDrag.itemId === item.id && groupDrag.gi === gi;
+                          return (
+                          <div
+                            key={group.id}
+                            data-cov-group="1"
+                            data-item={item.id}
+                            data-gi={gi}
+                            style={{
+                              border: `1px dashed ${modalColor}`, borderRadius: "10px", padding: "8px",
+                              display: "flex", flexDirection: "column", gap: "6px",
+                              background: isGroupDragging ? "#f3eee8" : "#fffdfb",
+                              boxShadow: isGroupDragging ? "0 4px 14px rgba(0,0,0,0.15)" : "none",
+                              transition: "background 0.12s",
+                            }}
+                          >
+                            {/* 保險公司名稱 — 左側把手可上下拖曳整間保險公司 */}
                             <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                              {groups.length > 1 && (
+                                <div
+                                  onMouseDown={handleGroupDragStart(item.id, gi)}
+                                  onTouchStart={handleGroupDragStart(item.id, gi)}
+                                  title="按住上下拖曳，調整保險公司順序"
+                                  style={{
+                                    width: "22px", height: "30px", flexShrink: 0, borderRadius: "6px",
+                                    display: "flex", alignItems: "center", justifyContent: "center",
+                                    background: "rgba(0,0,0,0.05)",
+                                    cursor: isGroupDragging ? "grabbing" : "grab", color: "#8a7a6a",
+                                    touchAction: "none", userSelect: "none",
+                                  }}
+                                >
+                                  <svg width="12" height="16" viewBox="0 0 12 16" fill="currentColor">
+                                    <circle cx="3" cy="3" r="1.5" /><circle cx="9" cy="3" r="1.5" />
+                                    <circle cx="3" cy="8" r="1.5" /><circle cx="9" cy="8" r="1.5" />
+                                    <circle cx="3" cy="13" r="1.5" /><circle cx="9" cy="13" r="1.5" />
+                                  </svg>
+                                </div>
+                              )}
                               <span style={{ fontSize: "0.72rem", color: "#9a8a80", fontWeight: 600, flexShrink: 0 }}>🏢</span>
                               <input
                                 type="text"
@@ -2029,7 +2232,8 @@ export default function InsuranceApp() {
                               新增一列
                             </button>
                           </div>
-                        ))}
+                          );
+                        })}
 
                         <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                           <button
