@@ -6,6 +6,8 @@ const COMPANY_STORAGE_KEY = "insuranceCompanyValues";
 const CUSTOM_TYPES_STORAGE_KEY = "insuranceCustomTypes";
 const COVERAGE_DRAFT_STORAGE_KEY = "insuranceCoverageDraft"; // 保障數值輸入到一半的暫存
 
+const CENTER_MAX_LINES = 3; // 豁免保單顯示在圓餅圖中央，空間只放得下三行
+
 const centerItem = {
   id: "center",
   name: "豁免保單",
@@ -470,7 +472,7 @@ export default function InsuranceApp() {
   const normalizeCoverageValues = (data, legacyCompanies = null) => {
     const out = {};
     const customIds = Object.keys(data || {}).filter((k) => k.startsWith("custom_"));
-    [...insuranceData.map((it) => it.id), ...customIds].forEach((itemId) => {
+    [...insuranceData.map((it) => it.id), "center", ...customIds].forEach((itemId) => {
       const item = { id: itemId };
       const v = data?.[item.id];
       let groups = [];
@@ -486,7 +488,7 @@ export default function InsuranceApp() {
             .map((g) => ({
               id: g.id || newGroupId(),
               company: String(g.company || "").trim(),
-              rows: (Array.isArray(g.rows) ? g.rows : []).map((x) => String(x ?? "").trim()).filter((x) => x !== ""),
+              rows: (Array.isArray(g.rows) ? g.rows : []).map((x) => String(x ?? "").trim()).filter((x) => itemId === "center" || x !== ""),
             }))
             .filter((g) => g.rows.length > 0 || g.company !== "");
         }
@@ -524,8 +526,14 @@ export default function InsuranceApp() {
   }, []);
 
   // 供圖表文字框／說明面板／PDF 顯示的文字列
+  // 豁免保單三行（保留空白行的位置，例如只填第 1、3 行時，圖上也照位置顯示）
+  const getCenterRows = () => {
+    const rows = (coverageValues.center || []).flatMap((g) => g.rows).slice(0, CENTER_MAX_LINES);
+    return rows.some((v) => v !== "") ? rows : [];
+  };
   const getDisplayLines = (id) => {
     const groups = coverageValues[id] || [];
+    if (id === "center") return getCenterRows().filter((v) => v !== ""); // 豁免保單固定最多三行
     if (coverageViewMode === "merged") {
       return groups.flatMap((g) => g.rows);
     }
@@ -608,11 +616,17 @@ export default function InsuranceApp() {
     } catch (e) { /* ignore */ }
   }, [coverageDraft, customTypesDraft, showCoverageModal]);
 
+  // 豁免保單：草稿固定為「一組、三行」（沒有保險公司名稱，不能增減行數）
+  const fixCenterDraft = (draft) => {
+    const rows = ((draft && draft.center) || []).flatMap((g) => g.rows || []).slice(0, CENTER_MAX_LINES);
+    while (rows.length < CENTER_MAX_LINES) rows.push("");
+    return { ...draft, center: [{ id: "center_rows", company: "", rows }] };
+  };
   const openCoverageModal = () => {
     // 有尚未按「完成」的暫存 → 直接還原，接著繼續填
     const saved = readSavedDraft();
     if (saved) {
-      setCoverageDraft(saved.coverageDraft);
+      setCoverageDraft(fixCenterDraft(saved.coverageDraft));
       setCustomTypesDraft(saved.customTypesDraft);
       setDraftRestored(true);
       setCollapsedItems({});
@@ -631,7 +645,7 @@ export default function InsuranceApp() {
   };
   const buildDraftFromSaved = () => {
     const draft = {};
-    insuranceData.forEach((item) => {
+    [...insuranceData, centerItem].forEach((item) => {
       const existing = coverageValues[item.id];
       draft[item.id] = existing && existing.length
         ? existing.map((g) => ({ id: g.id, company: g.company, rows: g.rows.length ? [...g.rows] : [""] }))
@@ -646,7 +660,7 @@ export default function InsuranceApp() {
         : [{ id: newGroupId(), company: "", rows: [""] }];
     });
     setCustomTypesDraft(cTypes);
-    setCoverageDraft(draft);
+    setCoverageDraft(fixCenterDraft(draft));
     setCollapsedItems({});
   };
   // 關閉視窗不會丟掉輸入內容：草稿保留在暫存，下次打開會自動還原
@@ -812,7 +826,9 @@ export default function InsuranceApp() {
         .map((g) => ({
           id: g.id,
           company: (g.company || "").trim(),
-          rows: g.rows.map((v) => v.trim()).filter((v) => v !== ""),
+          rows: id === "center"
+            ? (() => { const r = g.rows.map((v) => v.trim()); while (r.length && r[r.length - 1] === "") r.pop(); return r; })()
+            : g.rows.map((v) => v.trim()).filter((v) => v !== ""),
         }))
         .filter((g) => g.rows.length > 0 || g.company !== "");
       if (groups.length > 0) cleaned[id] = groups;
@@ -833,7 +849,8 @@ export default function InsuranceApp() {
   };
   const handleCoverageClear = () => {
     const draft = {};
-    insuranceData.forEach((item) => { draft[item.id] = [{ id: newGroupId(), company: "", rows: [""] }]; });
+    [...insuranceData, centerItem].forEach((item) => { draft[item.id] = [{ id: newGroupId(), company: "", rows: [""] }]; });
+    draft.center = [{ id: "center_rows", company: "", rows: Array(CENTER_MAX_LINES).fill("") }];
     const freshCustom = { id: newCustomTypeId(), name: "" };
     draft[freshCustom.id] = [{ id: newGroupId(), company: "", rows: [""] }];
     setCustomTypesDraft([freshCustom]);
@@ -1280,9 +1297,9 @@ export default function InsuranceApp() {
         類型總覽
       </text>
 
-      {/* Lower: 豁免保單 — 1.5×: 11.5→17 */}
+      {/* Lower: 豁免保單 — 標題往上提，下方空間留給豁免保單的保障數值 */}
       <text
-        x={cx} y={cy + 26}
+        x={cx} y={cy + 14}
         textAnchor="middle" dominantBaseline="middle"
         fontSize="17"
         fill={selected?.id === "center" ? "#2d4028" : "#4a6844"}
@@ -1291,7 +1308,40 @@ export default function InsuranceApp() {
       >
         豁免保單
       </text>
-      <rect x={cx-36} y={cy+8} width={72} height={36} fill="transparent"
+      {/* 豁免保單的保障數值 — 顯示在中央下半圓內，依圓弧寬度自動截斷，超出的行數以「…等 N 項」表示 */}
+      {(idSuffix !== "" || pageMode === "coverage") && (() => {
+        const lines = getCenterRows();
+        if (lines.length === 0) return null;
+        const r = innerR - 8;
+        const fs = 9;
+        const rowYs = [cy + 29, cy + 39.5, cy + 50];
+        const maxChars = (y) => {
+          const half = Math.sqrt(Math.max(r * r - (y - cy + fs / 2) * (y - cy + fs / 2), 0));
+          return Math.max(3, Math.floor((half * 2 - 8) / (fs * 1.02)));
+        };
+        const clip = (t, n) => (t.length > n ? t.slice(0, Math.max(1, n - 1)) + "…" : t);
+        const shown = [];
+        rowYs.forEach((y, i) => {
+          if (i >= lines.length) return;
+          const isLastSlot = i === rowYs.length - 1;
+          const remaining = lines.length - i;
+          const text = isLastSlot && remaining > 1 ? `…等 ${remaining} 項` : lines[i];
+          shown.push({ y, text: clip(text, maxChars(y)) });
+        });
+        return (
+          <g style={{ pointerEvents: "none" }}>
+            <title>{lines.filter(Boolean).join("\n")}</title>
+            {shown.map((l, i) => (
+              <text key={i} x={cx} y={l.y} textAnchor="middle" dominantBaseline="middle"
+                fontSize={fs} fontWeight="700" fill="#3a5634"
+                style={{ userSelect: "none" }}>
+                {l.text}
+              </text>
+            ))}
+          </g>
+        );
+      })()}
+      <rect x={cx-50} y={cy+4} width={100} height={58} fill="transparent"
         style={{ cursor: "pointer" }}
         onClick={() => handleSelect(centerItem)}
         onMouseEnter={() => setCenterHovered(true)}
@@ -2099,6 +2149,7 @@ export default function InsuranceApp() {
 
               {[
                 ...insuranceData,
+                centerItem, // 豁免保單 — 顯示在圓餅圖中央「豁免保單」標題下方
                 ...customTypesDraft.map((c) => ({ id: c.id, name: c.name, icon: "📝", color: CUSTOM_COLOR, isCustom: true })),
               ].map((item) => {
                 const groups = getDraftGroups(item.id);
@@ -2159,8 +2210,36 @@ export default function InsuranceApp() {
                       </svg>
                     </div>
 
+                    {/* 豁免保單：固定三行輸入，對應圓餅圖中央的三行顯示空間 */}
+                    {!isCollapsed && item.id === "center" && (
+                      <div style={{ padding: "10px 12px", display: "flex", flexDirection: "column", gap: "8px" }}>
+                        {(groups[0]?.rows || ["", "", ""]).slice(0, CENTER_MAX_LINES).map((val, idx) => (
+                          <div key={idx} style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                            <span style={{
+                              width: "22px", height: "22px", borderRadius: "50%", flexShrink: 0,
+                              background: modalColor, color: "#3a5634", fontSize: "0.72rem", fontWeight: 700,
+                              display: "flex", alignItems: "center", justifyContent: "center",
+                            }}>{idx + 1}</span>
+                            <input
+                              type="text"
+                              value={val}
+                              onChange={(e) => updateCoverageRow(item.id, 0, idx, e.target.value)}
+                              style={{
+                                flex: 1, minWidth: 0, padding: "8px 12px", borderRadius: "8px",
+                                border: `1.5px solid ${modalColor}`, outline: "none",
+                                fontSize: "0.85rem", color: "#3a2f28", fontFamily: "inherit", boxSizing: "border-box",
+                              }}
+                            />
+                          </div>
+                        ))}
+                        <p style={{ margin: 0, fontSize: "0.7rem", color: "#9a8a80" }}>
+                          顯示在圓餅圖中央，固定三行；每行盡量簡短（越下面的行空間越窄）。
+                        </p>
+                      </div>
+                    )}
+
                     {/* 保險公司群組 — hidden when collapsed */}
-                    {!isCollapsed && (
+                    {!isCollapsed && item.id !== "center" && (
                       <div style={{ padding: "10px 12px", display: "flex", flexDirection: "column", gap: "10px" }}>
                         {groups.map((group, gi) => {
                           const isGroupDragging = groupDrag && groupDrag.itemId === item.id && groupDrag.gi === gi;
@@ -2595,6 +2674,12 @@ export default function InsuranceApp() {
                 </tr>
               );
             })}
+            <tr>
+              <td style={{ padding: "8px 10px", borderBottom: "1px solid #ddd3c8", fontWeight: 600 }}>{centerItem.name}</td>
+              <td style={{ padding: "8px 10px", borderBottom: "1px solid #ddd3c8" }}>
+                {getDisplayLines("center").length > 0 ? getDisplayLines("center").join("、") : "-"}
+              </td>
+            </tr>
             {customTypes.filter((c) => getDisplayLines(c.id).length > 0).map((c) => (
               <tr key={c.id}>
                 <td style={{ padding: "8px 10px", borderBottom: "1px solid #ddd3c8", fontWeight: 600 }}>{c.name}（自訂）</td>
